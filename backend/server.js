@@ -2,7 +2,8 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 
-import generateRouter from './routes/generate.js';
+import scenarioRouter from './routes/scenario.js';
+import sceneRouter from './routes/scene.js';
 import ttsRouter from './routes/tts.js';
 import imageRouter from './routes/image.js';
 
@@ -20,7 +21,8 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.use('/api/generate', generateRouter);
+app.use('/api/scenario', scenarioRouter);
+app.use('/api/scene-text', sceneRouter);
 app.use('/api/tts', ttsRouter);
 app.use('/api/image', imageRouter);
 

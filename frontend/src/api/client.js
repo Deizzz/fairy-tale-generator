@@ -23,41 +23,68 @@ async function request(path, options = {}) {
   return res.json();
 }
 
+async function requestBlob(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data?.error) message = data.error;
+    } catch {
+      /* ignore */
+    }
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
+  }
+  return res.blob();
+}
+
 export const api = {
-  generateTale(params) {
-    return request('/api/generate', {
+  /**
+   * Генерация короткого сценария (4-5 сцен с description + imagePromptHint).
+   * @param {object} params
+   * @returns {Promise<{ title: string, scenes: Array<{ description: string, imagePromptHint: string }> }>}
+   */
+  generateScenario(params) {
+    return request('/api/scenario', {
       method: 'POST',
       body: JSON.stringify(params),
     });
   },
 
   /**
-   * Озвучка текста. Возвращает Blob (audio/mpeg).
+   * Генерация полного текста одной сцены по сценарию.
+   * @param {{ params: object, scenario: object, sceneIndex: number }} args
+   * @returns {Promise<{ text: string, imagePrompt: string }>}
+   */
+  generateSceneText({ params, scenario, sceneIndex }) {
+    return request('/api/scene-text', {
+      method: 'POST',
+      body: JSON.stringify({ params, scenario, sceneIndex }),
+    });
+  },
+
+  /**
+   * Озвучка текста. Возвращает Blob (audio/wav).
    * @param {string} text
    * @param {{ voice?: string }} [opts]
    * @returns {Promise<Blob>}
    */
   tts(text, opts = {}) {
-    return fetch('/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, ...opts }),
-    }).then((res) => {
-      if (!res.ok) {
-        return res.json().then((data) => {
-          const err = new Error(data?.error || `HTTP ${res.status}`);
-          err.status = res.status;
-          throw err;
-        }).catch(() => {
-          const err = new Error(`HTTP ${res.status}`);
-          err.status = res.status;
-          throw err;
-        });
-      }
-      return res.blob();
-    });
+    return requestBlob('/api/tts', { text, ...opts });
   },
 
+  /**
+   * Генерация иллюстрации.
+   * @param {string} prompt
+   * @param {{ size?: string, n?: number, character?: object }} [opts]
+   * @returns {Promise<{ images: string[], model: string, size: string, count: number }>}
+   */
   image(prompt, opts = {}) {
     return request('/api/image', {
       method: 'POST',

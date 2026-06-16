@@ -8,6 +8,47 @@ services:
       - "8020"
     restart: unless-stopped
 
+  image-gen:
+    # LocalAI: OpenAI-совместимый API для генерации изображений (SDXL / FLUX).
+    # Используется образ с поддержкой NVIDIA CUDA 12.
+    # Если у вас нет GPU или NVIDIA Container Toolkit — см. README,
+    # раздел "Иллюстрации" → "Запуск без GPU".
+    image: localai/localai:latest-gpu-nvidia-cuda-12
+    container_name: fairy-image-gen
+    runtime: nvidia
+    expose:
+      - "8080"
+    environment:
+      - DEBUG=false
+      - MODELS_PATH=/build/models
+      - THREADS=4
+      # Бэкенды, которые LocalAI должен установить из галереи при старте.
+      # diffusers — для SDXL/SD с HuggingFace в safetensors.
+      # stablediffusion-ggml — для моделей в GGUF-формате (например, FLUX).
+      # Формат: gallery@backend, через запятую.
+      - EXTERNAL_BACKENDS=${IMAGE_BACKENDS:-localai@diffusers}
+    volumes:
+      # Кэш моделей между перезапусками (первая загрузка SDXL ~6.5 ГБ).
+      - image-gen-models:/build/models
+      # Файл-определение модели. LocalAI v4 читает *.yaml из MODELS_PATH
+      # при старте и автоматически скачивает указанную модель с HuggingFace.
+      - ./image-gen/stablediffusion.yaml:/build/models/stablediffusion.yaml:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/readyz"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      # Первичная загрузка SDXL: скачивание + прогрев — закладываем 3 минуты.
+      start_period: 180s
+    restart: unless-stopped
+
   backend:
     build: ./backend
     container_name: fairy-backend
@@ -20,6 +61,9 @@ services:
       - MAX_TOKENS=${MAX_TOKENS:-5000}
       - TTS_URL=http://tts:8020
       - TTS_VOICE=${TTS_VOICE:-baya}
+      - IMAGE_GEN_URL=http://image-gen:8080/v1
+      - IMAGE_MODEL=${IMAGE_MODEL:-stablediffusion}
+      - IMAGE_SIZE=${IMAGE_SIZE:-512x512}
     volumes:
       - ./backend:/app
       - backend_node_modules:/app/node_modules
@@ -27,6 +71,7 @@ services:
       - "host.docker.internal:host-gateway"
     depends_on:
       - tts
+      - image-gen
     restart: unless-stopped
 
   frontend:
@@ -47,3 +92,4 @@ services:
 volumes:
   backend_node_modules:
   frontend_node_modules:
+  image-gen-models:

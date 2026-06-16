@@ -1,25 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import SceneBlock from './SceneBlock.jsx';
 import { getGenre } from '../api/genres.js';
 import { api } from '../api/client.js';
 
-export default function TaleDisplay({ tale, onNew, isFromHistory }) {
+/**
+ * tale: {
+ *   id, createdAt, title, genre,
+ *   params,            // параметры ребёнка (для image character anchor)
+ *   scenario,          // { title, scenes: [{ description, imagePromptHint }] }
+ *   scenes,            // см. useTalePipeline.SCENE_STATUS
+ * }
+ */
+export default function TaleDisplay({ tale, onNew, isFromHistory, onRegenerateImage, onRegenerateAudio }) {
   const [copyState, setCopyState] = useState('idle');
-  const [audioState, setAudioState] = useState('idle');
-  const [audioUrl, setAudioUrl] = useState(null);
-  const [audioError, setAudioError] = useState(null);
-  const lastUrlRef = useRef(null);
-
-  useEffect(() => {
-    return () => {
-      if (lastUrlRef.current) URL.revokeObjectURL(lastUrlRef.current);
-    };
-  }, []);
 
   if (!tale) return null;
 
   const genre = getGenre(tale.genre);
-  const plainText = tale.scenes.map((s) => s.text).join('\n\n');
+  const plainText = (tale.scenes || [])
+    .filter((s) => s.text)
+    .map((s) => s.text)
+    .join('\n\n');
 
   const handleCopy = async () => {
     try {
@@ -46,21 +47,7 @@ export default function TaleDisplay({ tale, onNew, isFromHistory }) {
     URL.revokeObjectURL(url);
   };
 
-  const handleNarrate = async () => {
-    setAudioError(null);
-    setAudioState('loading');
-    try {
-      const blob = await api.tts(plainText);
-      if (lastUrlRef.current) URL.revokeObjectURL(lastUrlRef.current);
-      const url = URL.createObjectURL(blob);
-      lastUrlRef.current = url;
-      setAudioUrl(url);
-      setAudioState('ready');
-    } catch (err) {
-      setAudioError(err.message || 'Не удалось озвучить');
-      setAudioState('error');
-    }
-  };
+  const scenes = tale.scenes || [];
 
   return (
     <article className="tale">
@@ -77,37 +64,28 @@ export default function TaleDisplay({ tale, onNew, isFromHistory }) {
           <button className="btn" onClick={handleDownload}>
             💾 Скачать .txt
           </button>
-          <button
-            className="btn"
-            onClick={handleNarrate}
-            disabled={audioState === 'loading'}
-            title="Озвучить сказку целиком через локальную TTS"
-          >
-            {audioState === 'loading' ? '⏳ Синтезируем…' : '🔊 Озвучить'}
-          </button>
           <button className="btn btn--primary" onClick={onNew}>
             ✨ Новая сказка
           </button>
         </div>
-        {audioState === 'ready' && audioUrl && (
-          <div className="tale__audio">
-            <audio controls src={audioUrl} className="tale__audio-player" />
-          </div>
-        )}
-        {audioState === 'error' && audioError && (
-          <div className="tale__audio tale__audio--error" role="alert">
-            ⚠️ {audioError}
-          </div>
-        )}
       </header>
 
       <div className="tale__scenes">
-        {tale.scenes.map((scene, idx) => (
+        {scenes.map((scene, idx) => (
           <SceneBlock
             key={idx}
             index={idx}
-            scene={scene}
-            total={tale.scenes.length}
+            total={scenes.length}
+            description={scene.description}
+            status={scene.status}
+            text={scene.text}
+            imageUrl={scene.imageUrl}
+            audioUrl={scene.audioUrl}
+            imageError={scene.imageError}
+            audioError={scene.audioError}
+            error={scene.error}
+            onRegenerateImage={onRegenerateImage ? () => onRegenerateImage(idx) : undefined}
+            onRegenerateAudio={onRegenerateAudio ? () => onRegenerateAudio(idx) : undefined}
           />
         ))}
       </div>

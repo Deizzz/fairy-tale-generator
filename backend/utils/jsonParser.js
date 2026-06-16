@@ -1,12 +1,12 @@
 /**
- * Защитный парсинг JSON ответа от LLM.
+ * Защитный парсинг JSON-ответов от LLM.
  *
  * LLM может:
  * - Обернуть JSON в ```json ... ``` блок
  * - Добавить пояснения до/после JSON
  * - Сгенерировать обрезанный JSON (если упёрся в max_tokens)
  *
- * Возвращает нормализованный объект сказки или бросает ошибку с понятным сообщением.
+ * Возвращает нормализованные объекты или бросает ошибку с понятным сообщением.
  */
 
 /**
@@ -59,19 +59,15 @@ function recoverTruncated(text) {
 
   const fromStart = text.slice(firstBrace);
 
-  // Ищем конец каждой сцены — "},\n" или "}\n  ]" или "}\n]"
-  // Стратегия: найти все позиции "}" и пробовать закрыть JSON на каждой из них
   const closeCandidates = [];
   for (let i = 0; i < fromStart.length; i++) {
     if (fromStart[i] === '}') closeCandidates.push(i);
   }
 
-  // Пробуем с самой последней закрывающей скобки и идём назад
   for (let i = closeCandidates.length - 1; i >= 0; i--) {
     const cutPos = closeCandidates[i] + 1;
     const fragment = fromStart.slice(0, cutPos);
 
-    // Пробуем обернуть в массив сцен
     const tries = [
       fragment + ']}',
       fragment + '\n]}',
@@ -81,20 +77,16 @@ function recoverTruncated(text) {
 
     for (const candidate of tries) {
       const parsed = tryParse(candidate);
-      if (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+      if (parsed && (Array.isArray(parsed.scenes) || parsed.text)) {
         parsed._truncated = true;
         return parsed;
       }
     }
 
-    // Если это последняя сцена в scenes, но сам JSON не закрыт:
-    // ищем "}," или "}\n," — окончание сцены перед обрезом
     if (i > 0) {
       const prevClose = closeCandidates[i - 1];
-      // Проверяем что между скобками был полный объект сцены
       const inner = fromStart.slice(prevClose + 1, cutPos);
       if (inner.includes('"text"') || inner.includes('text:')) {
-        // Это похоже на конец сцены, но JSON дальше битый
         const candidate = fromStart.slice(0, cutPos) + ']}';
         const parsed = tryParse(candidate);
         if (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
@@ -117,11 +109,11 @@ function tryParse(s) {
 }
 
 /**
- * Валидирует и нормализует структуру сказки.
+ * Валидирует и нормализует СЦЕНАРИЙ: { title, scenes: [{ description, imagePromptHint }] }.
  * @param {object} obj
- * @returns {{title: string, scenes: Array<{text: string, imagePrompt: string}>, _truncated?: boolean}}
+ * @returns {{ title: string, scenes: Array<{ description: string, imagePromptHint: string }>, _truncated?: boolean }}
  */
-export function normalizeTale(obj) {
+export function normalizeScenario(obj) {
   if (!obj || typeof obj !== 'object') {
     throw new Error('Ответ не является объектом');
   }
@@ -135,22 +127,19 @@ export function normalizeTale(obj) {
   const scenes = obj.scenes
     .map((s, idx) => {
       if (!s || typeof s !== 'object') return null;
-      const text = String(s.text || '').trim();
-      const imagePrompt = String(s.imagePrompt || '').trim();
-      if (!text) return null;
-      // Если текст обрезан — обрезаем на последней полной строке
-      const cleanText = text.endsWith('...') || text.length < 30
-        ? text
-        : text.replace(/\s+\S*$/, '').trim() || text;
+      const description = String(s.description || '').trim();
+      const imagePromptHint = String(s.imagePromptHint || '').trim();
+      if (!description) return null;
       return {
-        text: cleanText,
-        imagePrompt: imagePrompt || `Children's book illustration of scene ${idx + 1}`,
+        description,
+        imagePromptHint:
+          imagePromptHint || `Children's book illustration of scene ${idx + 1}, watercolor, friendly`,
       };
     })
     .filter(Boolean);
 
   if (scenes.length === 0) {
-    throw new Error('Все сцены пустые');
+    throw new Error('Все сцены в сценарии пустые');
   }
 
   const result = { title, scenes };
@@ -159,10 +148,102 @@ export function normalizeTale(obj) {
 }
 
 /**
- * Объединённый парсер: extractJson + normalizeTale.
+ * Обрезает текст до последнего полного предложения, если он заканчивается
+ * не на знак препинания (т.е. был обрезан моделью по лимиту токенов).
+ * Возвращает { text, truncated }.
+ */
+function trimToLastSentence(text) {
+  if (!text) return { text: '', truncated: false };
+
+  // Уже оканчивается на . ! ? или многоточие — оставляем как есть.
+  const trimmed = text.replace(/\s+$/, '');
+  if (/[.!?…]$/.test(trimmed)) {
+    return { text: trimmed, truncated: false };
+  }
+
+  // Ищем последний завершающий знак препинания
+  const lastDot = Math.max(
+    trimmed.lastIndexOf('. '),
+    trimmed.lastIndexOf('! '),
+    trimmed.lastIndexOf('? '),
+    trimmed.lastIndexOf('."'),
+    trimmed.lastIndexOf('!"'),
+    trimmed.lastIndexOf('?"'),
+    trimmed.lastIndexOf('.\n'),
+    trimmed.lastIndexOf('!\n'),
+    trimmed.lastIndexOf('?\n'),
+    trimmed.lastIndexOf('.'),
+    trimmed.lastIndexOf('!'),
+    trimmed.lastIndexOf('?')
+  );
+
+  if (lastDot < 30) {
+    // Текст слишком короткий или нет ни одной точки — оставляем как есть,
+    // пометив truncated=true чтобы вызывающий мог решить, что делать
+    return { text: trimmed, truncated: true };
+  }
+
+  // Берём текст до последнего знака + сам знак
+  let cut = trimmed.slice(0, lastDot + 1);
+
+  // Подчистим многоточие/обрезанные кавычки в конце
+  cut = cut.replace(/[,;:]\s*$/, '');
+
+  return { text: cut, truncated: true };
+}
+
+/**
+ * Валидирует и нормализует ОДНУ СЦЕНУ: { text, imagePrompt }.
+ * Если текст обрезан на полуслове — обрезает до последнего полного предложения
+ * и помечает _truncated=true, чтобы вызывающий мог retry-нуть.
+ *
+ * @param {object} obj
+ * @returns {{ text: string, imagePrompt: string, _truncated?: boolean }}
+ */
+export function normalizeScene(obj) {
+  if (!obj || typeof obj !== 'object') {
+    throw new Error('Ответ не является объектом');
+  }
+
+  const text = String(obj.text || '').trim();
+  if (!text) {
+    throw new Error('В ответе нет текста сцены (text)');
+  }
+
+  const imagePrompt = String(obj.imagePrompt || '').trim();
+
+  const trimmed = trimToLastSentence(text);
+  let cleanText = trimmed.text;
+  let wasTruncated = trimmed.truncated;
+
+  // Гарантируем, что сцена не пустая после очистки
+  if (!cleanText || cleanText.length < 30) {
+    throw new Error('Текст сцены слишком короткий или пустой после очистки');
+  }
+
+  const result = {
+    text: cleanText,
+    imagePrompt:
+      imagePrompt || `Children's book illustration of a fairy tale scene, watercolor, friendly, warm`,
+  };
+  if (wasTruncated || obj._truncated) result._truncated = true;
+  return result;
+}
+
+/**
+ * Объединённый парсер сценария: extractJson + normalizeScenario.
  * @param {string} raw
  */
-export function parseTale(raw) {
+export function parseScenario(raw) {
   const obj = extractJson(raw);
-  return normalizeTale(obj);
+  return normalizeScenario(obj);
+}
+
+/**
+ * Объединённый парсер одной сцены: extractJson + normalizeScene.
+ * @param {string} raw
+ */
+export function parseScene(raw) {
+  const obj = extractJson(raw);
+  return normalizeScene(obj);
 }

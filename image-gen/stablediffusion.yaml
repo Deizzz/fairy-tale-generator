@@ -1,0 +1,27 @@
+# Определение модели LocalAI для генерации иллюстраций.
+#
+# Файл мапится в /build/models/stablediffusion.yaml внутри контейнера.
+# LocalAI сканирует эту директорию при старте и регистрирует модели.
+# При первом обращении модель скачается с HuggingFace.
+#
+# Используется backend `diffusers` — он тянет модели прямо с HuggingFace
+# в формате safetensors (стандарт для SDXL/SD). Для FLUX в GGUF-формате
+# нужно переключиться на backend `stablediffusion-ggml` (см. README).
+#
+# Чтобы сменить модель:
+#   1. Отредактируйте поле `model` ниже (HuggingFace repo id).
+#   2. docker compose restart image-gen.
+
+name: stablediffusion
+backend: cuda12-diffusers
+cuda: true
+f16: true
+parameters:
+  model: stabilityai/stable-diffusion-xl-base-1.0
+  img_size: 128
+  steps: 20
+  guidance_scale: 7.5
+  # Negative prompt будет дополняться на стороне backend через imageService.js.
+  negative_prompt: >-
+    blurry, low quality, distorted, ugly, deformed, scary, violent,
+    dark, horror, nsfw, text, watermark, signature
